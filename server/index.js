@@ -18,6 +18,7 @@ import {
   isCompleteBirthDate,
   formatBirthDateDotted,
 } from './passportValidityCheck.js';
+import { buildGiisPackage } from './giisDmdk.js';
 import { computeAnalyticsSummaryData } from './analyticsSummaryData.js';
 import {
   buildHit,
@@ -4749,6 +4750,14 @@ app.get(
         error: e.publicMessage || e.message || 'Не удалось получить баланс NewDB',
       });
     }
+  })
+);
+
+app.post(
+  '/api/giis/preview',
+  asyncHandler(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(buildGiisPackage(req.body || {}));
   })
 );
 

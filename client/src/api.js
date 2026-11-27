@@ -918,6 +918,8 @@ export const api = {
     request(`/passport-validity-check/${encodeURIComponent(requestId)}`, {
       timeout: 20_000,
     }),
+  /** Проверка договора перед ГИИС ДМДК. В контур Гознака пакет не отправляется. */
+  giisPreview: (body) => request('/giis/preview', { method: 'POST', body: JSON.stringify(body || {}) }),
   /** PDF договора: возвращает { blob, dealId, contractNo } — номер назначает сервер. */
   scrapContractPdf: async (body) => {
     const { blob, headers } = await requestBlob('/scrap-contract/pdf', { method: 'POST', body, returnHeaders: true });

@@ -193,6 +193,8 @@ export function ContractReceipt({ formatMoney, prefill, onConsumedPrefill, toast
   const [saveBusy, setSaveBusy] = useState(false);
   const [baseOpen, setBaseOpen] = useState(false);
   const [settings, setSettings] = useState(null);
+  const [giisBusy, setGiisBusy] = useState(false);
+  const [giisReport, setGiisReport] = useState(null);
   const [silverPrice, setSilverPrice] = useState(null);
   const rowCalcTimers = useRef({});
   const firstCalcRef = useRef(false);
@@ -781,6 +783,26 @@ export function ContractReceipt({ formatMoney, prefill, onConsumedPrefill, toast
             ? 'Ждём, пока клиент введёт код из СМС.'
             : '';
 
+  async function checkGiisPackage() {
+    setGiisBusy(true);
+    setGiisReport(null);
+    try {
+      const report = await api.giisPreview({
+        sellerName,
+        passportLine,
+        birthDate: formatBirthDateInput(birthDate),
+        rows,
+      });
+      setGiisReport(report);
+      if (report?.ok) toast?.('Пакет для ГИИС собран. В их систему он ещё не отправлен.', 'success');
+      else toast?.('Для ГИИС не хватает данных', 'error');
+    } catch (e) {
+      toast?.(e?.message || 'Не удалось проверить пакет', 'error');
+    } finally {
+      setGiisBusy(false);
+    }
+  }
+
   async function sendSmsSession() {
     const fn = sellerName.trim();
     if (!fn) {
@@ -1012,6 +1034,30 @@ export function ContractReceipt({ formatMoney, prefill, onConsumedPrefill, toast
             <p className="muted small contract-pos-hint">
               Для <strong>золота</strong> и <strong>серебра</strong> укажите пробу и вес: стоимость подставится по своей политике выкупа. Другие металлы вводятся вручную.
             </p>
+            <button type="button" className="btn-secondary" disabled={giisBusy} onClick={checkGiisPackage} style={{ marginTop: 10 }}>
+              {giisBusy ? 'Проверяем…' : 'Проверить пакет для ГИИС'}
+            </button>
+            {giisReport && (
+              <div className="contract-pos-hint" style={{ marginTop: 10 }}>
+                {giisReport.ok ? (
+                  <p>Пакет готов: {giisReport.batches.length} {
+                    (() => {
+                      const n = giisReport.batches.length;
+                      const a = n % 100;
+                      const b = n % 10;
+                      if (a > 10 && a < 20) return 'позиций';
+                      if (b === 1) return 'позиция';
+                      if (b > 1 && b < 5) return 'позиции';
+                      return 'позиций';
+                    })()
+                  }. {giisReport.note}</p>
+                ) : (
+                  <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                    {giisReport.errors.map((err) => <li key={err}>{err}</li>)}
+                  </ul>
+                )}
+              </div>
+            )}
           </div>
         </div>
         <div className="contract-positions">
