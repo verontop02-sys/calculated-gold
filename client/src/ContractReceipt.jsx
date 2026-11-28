@@ -5,6 +5,7 @@ import { mergeSettings, calculateBuybackRange, buybackChannelForRole } from './c
 import { ScrapCustomerDirectory } from './ScrapCustomerDirectory.jsx';
 import { isSuperAdminRole, isUserManagerRole } from './roles.js';
 import { PageHint } from './PageHint.jsx';
+import { checkPassportLocally } from './passportSelfCheck.js';
 
 function emptyRow() {
   return {
@@ -195,6 +196,8 @@ export function ContractReceipt({ formatMoney, prefill, onConsumedPrefill, toast
   const [settings, setSettings] = useState(null);
   const [giisBusy, setGiisBusy] = useState(false);
   const [giisReport, setGiisReport] = useState(null);
+  const [passportScan, setPassportScan] = useState(null);
+  const [passportCheck, setPassportCheck] = useState(null);
   const [silverPrice, setSilverPrice] = useState(null);
   const rowCalcTimers = useRef({});
   const firstCalcRef = useRef(false);
@@ -525,6 +528,8 @@ export function ContractReceipt({ formatMoney, prefill, onConsumedPrefill, toast
     try {
       const dataUrl = await fileToDataUrl(file);
       const out = await api.passportOcr(dataUrl);
+      setPassportScan(out);
+      setPassportCheck(null);
       let filled = 0;
       if (out.fullName) {
         setSellerName(out.fullName);
@@ -550,65 +555,16 @@ export function ContractReceipt({ formatMoney, prefill, onConsumedPrefill, toast
     }
   }
 
-  /** Проверка действительности паспорта по базе МВД (посредник NewDB). */
-  async function handleCheckPassportValidity() {
-    const nameParts = sellerName.trim().split(/\s+/).filter(Boolean);
-    const [lastname, firstname, secondname] = nameParts;
-    if (!lastname || !firstname) {
-      toast?.('Укажите ФИО продавца полностью (Фамилия Имя Отчество)', 'error');
-      return;
-    }
-    const seriesMatch = passportLine.match(/\b(\d{2}\s?\d{2})\s?(\d{6})\b/);
-    if (!seriesMatch) {
-      toast?.('Не нашёл серию и номер в строке паспорта — укажите в формате «1234 567890»', 'error');
-      return;
-    }
-    const payload = {
-      seria: seriesMatch[1].replace(/\s/g, ''),
-      number: seriesMatch[2],
-      firstname,
-      lastname,
-      secondname,
-      dob: birthDate.trim() || undefined,
-    };
-    const fp = mvdFingerprint(payload);
-    const storedId = readStoredMvdRequestId(fp);
-    const gen = ++validityGen.current;
-    setValidityBusy(true);
-    setValidityResult(null);
-    try {
-      let out = await api.passportValidityCheck({
-        ...payload,
-        requestId: storedId || undefined,
-      });
-      if (out.requestId) writeStoredMvdRequestId(fp, out.requestId);
-      const deadline = Date.now() + MVD_CLIENT_WAIT_MS;
-      while (out.normalized === 'pending' && Date.now() < deadline) {
-        if (gen !== validityGen.current) return;
-        setValidityResult(out);
-        await sleepMs(MVD_POLL_MS);
-        if (gen !== validityGen.current) return;
-        if (!out.requestId) break;
-        out = await api.passportValidityPoll(out.requestId);
-        if (out.requestId) writeStoredMvdRequestId(fp, out.requestId);
-      }
-      if (gen !== validityGen.current) return;
-      setValidityResult(out);
-      if (out.normalized === 'invalid') toast?.('Паспорт недействителен по базе МВД!', 'error');
-      else if (out.normalized === 'valid') toast?.('Паспорт действителен', 'success');
-      else if (out.normalized === 'pending') {
-        toast?.(
-          'МВД отвечает дольше обычного. Можно нажать «Проверить в МВД» ещё раз — заберём тот же запрос, без повторной оплаты.',
-          'error'
-        );
-      } else if (out.normalized === 'unavailable') toast?.(out.rawStatus, 'error');
-      else toast?.(`Ответ МВД: ${out.rawStatus}`, 'error');
-    } catch (e) {
-      if (gen !== validityGen.current) return;
-      toast?.(e?.message || 'Не удалось проверить паспорт', 'error');
-    } finally {
-      if (gen === validityGen.current) setValidityBusy(false);
-    }
+  function handleCheckPassportLocally() {
+    const report = checkPassportLocally({
+      sellerName,
+      passportLine,
+      birthDate,
+      scan: passportScan,
+    });
+    setPassportCheck(report);
+    if (report.ok) toast?.('Паспорт заполнен и совпадает с тем, что прочитано', 'success');
+    else toast?.('Паспорт не сходится. Посмотрите список ниже', 'error');
   }
 
   async function handleSaveCustomer() {
@@ -965,13 +921,10 @@ export function ContractReceipt({ formatMoney, prefill, onConsumedPrefill, toast
               <button
                 type="button"
                 className="btn-secondary contract-scan-btn"
-                disabled={validityBusy}
-                onClick={handleCheckPassportValidity}
-                title="Проверить действительность по базе МВД"
+                onClick={handleCheckPassportLocally}
+                title="Сверить поля договора с фото паспорта"
               >
-                {validityBusy
-                  ? (validityResult?.normalized === 'pending' ? 'Ждём МВД…' : 'Проверяем…')
-                  : 'Проверить в МВД'}
+                Сверить паспорт
               </button>
             </div>
             <label className="field contract-birth-field">
@@ -994,21 +947,14 @@ export function ContractReceipt({ formatMoney, prefill, onConsumedPrefill, toast
               />
             </label>
             <p className="muted small" style={{ margin: '6px 0 0' }}>
-              Смотрите в паспорте строку «Дата рождения» — без полной даты договор не сформируется. Для проверки МВД нужны ФИО (фамилия и имя) и серия + номер; отчество и дата рождения делают проверку точнее. В часы пик ответ МВД может идти несколько минут — статус обновится сам, форму не закрывайте.
+              Дата рождения нужна для договора. Кнопка «Сверить паспорт» сравнивает ФИО, серию, номер и дату с последним фото. Во внешние базы запрос не уходит.
             </p>
-            {validityResult && (
-              <p className={`contract-validity-badge contract-validity-badge--${
-                validityResult.normalized === 'valid' ? 'valid'
-                  : validityResult.normalized === 'unavailable' || validityResult.normalized === 'pending' ? 'wait'
-                    : 'bad'
-              }`}>
-                {validityResult.normalized === 'valid' && '✓ Паспорт действителен (МВД)'}
-                {validityResult.normalized === 'invalid' && '✕ Паспорт недействителен — не принимайте документ'}
-                {validityResult.normalized === 'not_found' && '✕ Паспорт не найден в базе МВД — проверьте данные'}
-                {validityResult.normalized === 'pending' && `⏳ ${validityResult.rawStatus}`}
-                {validityResult.normalized === 'unavailable' && `⏳ ${validityResult.rawStatus}`}
-                {validityResult.normalized === 'unknown' && `✕ МВД: ${validityResult.rawStatus}`}
-              </p>
+            {passportCheck && (
+              <div className={`contract-validity-badge contract-validity-badge--${passportCheck.ok ? 'valid' : 'bad'}`}>
+                {passportCheck.ok && <p>Паспорт заполнен{passportScan ? ' и совпадает с фото' : ''}.</p>}
+                {passportCheck.errors.map((err) => <p key={err}>{err}</p>)}
+                {passportCheck.warnings.map((err) => <p key={err}>{err}</p>)}
+              </div>
             )}
           </div>
           <label className="field contract-span-2">
